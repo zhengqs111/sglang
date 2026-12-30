@@ -540,6 +540,7 @@ class ScheduleBatch(ScheduleBatchDisaggregationDecodeMixin):
     dp_spec_prefill_coordination_prefills: Optional[List[bool]] = None
 
     # For DP attention
+    ced_tail: bool = False
     is_extend_in_batch: bool = False
     can_run_decode_cuda_graph: bool = False
     # Rank-consistent EAGLE draft replay gate. Keep it separate so missing

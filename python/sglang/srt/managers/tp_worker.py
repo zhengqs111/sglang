@@ -715,6 +715,12 @@ class TpModelWorker(BaseTpWorker):
                 self._maybe_finalize_elastic_cuda_graph_scale()
                 return batch_result
 
+            if forward_batch.ced_states is not None and not forward_batch.ced_tail:
+                # Preserve scheduler cardinality without sampling a P-side token.
+                batch_result.next_token_ids = forward_batch.input_ids.new_zeros(
+                    len(forward_batch.seq_lens)
+                )
+                return batch_result
             if not forward_batch.is_prefill_only:
                 uncommitted_output_ids = None
                 if self._samples_behind_barrier(batch, forward_batch):

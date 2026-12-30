@@ -829,6 +829,11 @@ class Req(ReqDllmMixin):
         # first prefill batch; the cached-prefix early-send never goes past it.
         self.early_send_prefix_end: Optional[int] = None
         self.metadata_buffer_index: int = -1
+        self.ced_state = None
+        if get_disagg().enable_ced_prefill:
+            from sglang.srt.disaggregation.ced import CedState
+
+            self.ced_state = CedState(prompt_length=len(self.origin_input_ids))
         self.expected_kv_checksum: int = 0
         # Used in overlap sequence to signal that an optimistic request should
         # abort chunking. Set in create_sender, consumed in process_batch_result.
@@ -1325,6 +1330,11 @@ class Req(ReqDllmMixin):
     def _compute_max_prefix_len(self, input_len: int) -> int:
         # NOTE: the matched length is at most 1 less than the input length to enable logprob computation
         max_prefix_len = input_len - 1
+        if self.ced_state is not None:
+            # A prefix hit restores KV, but never the mHC boundary rows.
+            from sglang.srt.disaggregation.ced import WINDOW
+
+            max_prefix_len = input_len - WINDOW
         if self.return_logprob and self.logprob_start_len >= 0:
             max_prefix_len = min(max_prefix_len, self.logprob_start_len)
         if self.bidir_prefix_len >= 0:

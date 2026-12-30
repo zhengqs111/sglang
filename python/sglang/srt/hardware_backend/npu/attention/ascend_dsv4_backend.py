@@ -5127,6 +5127,12 @@ class DeepseekV4AscendAttnBackend(
 
     @override
     def init_forward_metadata(self, forward_batch: ForwardBatch) -> None:
+        self.tail_source_kv_layer_id = None
+        if forward_batch.ced_tail:
+            from sglang.srt.disaggregation.ced import SOURCE_LAYER
+
+            # The compressed source KV and index K have already arrived from P.
+            self.tail_source_kv_layer_id = SOURCE_LAYER
         self.forward_metadata = self._build_npu_forward_metadata(forward_batch)
         self.tail_forward_metadata = (
             self._build_late_layer_tail_metadata(forward_batch)
@@ -5363,6 +5369,13 @@ class DeepseekV4AscendAttnBackend(
             return fm
 
         device = forward_batch.seq_lens.device
+        if forward_batch.ced_tail:
+            # Earlier rows of the decoder's sliding window have never been written.
+            fm.dsv41_win_floor = torch.repeat_interleave(
+                forward_batch.extend_prefix_lens.to(torch.int32),
+                forward_batch.extend_seq_lens.long(),
+                output_size=sum(forward_batch.extend_seq_lens_cpu),
+            )
         ragged_layout = self._dspark_ragged_verify_layout(forward_batch)
         # cu_seqlens_q must hold per-request QUERY token counts, not KV lengths.
         if (

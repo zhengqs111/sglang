@@ -2390,6 +2390,19 @@ class TokenizerManager(TokenizerControlMixin, TokenizerManagerScoreMixin):
                     "The server is not configured to enable custom logit processor. "
                     "Please set `--enable-custom-logit-processor` to enable this feature."
                 )
+            if get_disagg().enable_ced_prefill and (
+                obj.return_logprob
+                or obj.return_sampling_mask
+                or obj.return_routed_experts
+                or obj.input_embeds is not None
+                or is_multimodal
+                or obj.bidir_prefix_len is not None
+                or obj.custom_logit_processor
+            ):
+                raise ValueError(
+                    "CED accepts causal text generation without custom processors, "
+                    "logprobs, sampling masks or routed experts."
+                )
             self._validate_bidir_prefix_len(obj=obj, input_ids=input_ids)
             if (
                 obj.return_sampling_mask

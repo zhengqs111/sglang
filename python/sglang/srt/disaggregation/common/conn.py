@@ -1336,7 +1336,9 @@ class CommonKVManager(BaseKVManager):
             self.customized_info_enabled, envs.SGLANG_ENABLE_DISAGG_SAMPLING_MASK.get()
         )
         return all(
-            src <= dst if i == hidden_states_index else src == dst
+            src <= dst
+            if i == hidden_states_index and not get_disagg().enable_ced_prefill
+            else src == dst
             for i, (src, dst) in enumerate(zip(src_item_lens, dst_item_lens))
         )
 

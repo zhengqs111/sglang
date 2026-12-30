@@ -942,6 +942,13 @@ class MetadataBuffers:
             self.output_topk_index = torch.zeros(
                 (size, 16), dtype=torch.int64, device=device
             )
+            if get_disagg().enable_ced_prefill:
+                from sglang.srt.disaggregation.ced import PAYLOAD_BYTES
+
+                # CED excludes speculative decoding, so its otherwise unused
+                # hidden-state slot can carry the fixed-size tail unchanged.
+                hidden_size = PAYLOAD_BYTES
+                hidden_states_dtype = torch.uint8
             self.output_hidden_states = torch.zeros(
                 (size, hidden_size), dtype=hidden_states_dtype, device=device
             )
@@ -1110,6 +1117,15 @@ class MetadataBuffers:
         # first_output_id: the sampled first token, for a send made before the
         # request's result appends it to output_ids.
         self._set_customized_info(req)
+        if get_disagg().enable_ced_prefill:
+            from sglang.srt.disaggregation.ced import WIRE_ID
+
+            req.ced_state.write(
+                self.output_hidden_states[req.metadata_buffer_index],
+                len(req.origin_input_ids),
+            )
+            self.output_ids[req.metadata_buffer_index][1] = len(req.origin_input_ids)
+            first_output_id = WIRE_ID
         self.output_ids[req.metadata_buffer_index][0] = (
             req.output_ids[0] if first_output_id is None else first_output_id
         )

@@ -73,6 +73,12 @@ class Disagg(msgspec.Struct):
         "so decode's reservation handshake completes as prefill finishes. Set "
         "the same policy on both roles. Default: early.",
     ] = "early"
+    enable_ced_prefill: A[
+        bool,
+        "DeepSeek-V4.1 on Ascend 950. Send the encoder tail and source KV "
+        "over Mooncake and run the eager decoder prefill on the decode worker. "
+        "Enable on both PD workers.",
+    ] = False
     disaggregation_decode_first_token_stream: A[
         Optional[str],
         Arg(

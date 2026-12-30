@@ -365,6 +365,18 @@ def validate_deepseek_v41_features(server_args: ServerArgs) -> None:
     )
 
     cfg = resolving_view(server_args)
+    if cfg.enable_ced_prefill and (
+        not _is_npu_arch35()
+        or model_config_of(server_args).hf_config.model_type != "deepseek_v41"
+        or cfg.cuda_graph_config.prefill.backend != Backend.DISABLED
+        or bool(cfg.enable_decoder_swa_bounded_replay)
+        != (cfg.disaggregation_mode == "prefill")
+        or cfg.enable_encoder_swa_bounded_replay
+    ):
+        raise ValueError(
+            "CED requires DeepSeek-V4.1 on Ascend 950, eager prefill on both sides, "
+            "decoder bounded replay enabled only on P, and no encoder replay."
+        )
     if model_config_of(server_args).hf_config.model_type != "deepseek_v41":
         if cfg.enable_encoder_swa_bounded_replay:
             raise ValueError(

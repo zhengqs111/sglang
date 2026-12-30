@@ -247,6 +247,7 @@ from sglang.srt.multimodal.deepseek_v41_image_processing import (
 from sglang.srt.multimodal.mm_utils import get_dp_encoder_lb_assignment
 from sglang.srt.runtime_context import (
     get_device,
+    get_disagg,
     get_exec,
     get_forward,
     get_lora,
@@ -4195,6 +4196,7 @@ class DeepseekV4Model(nn.Module):
     decoder_replay_tail: Optional[DecoderReplayTail] = None
     lora_bounded_replay = False
     engram_kv_stream = None
+    ced_encoder = False
 
     def __init__(
         self,
@@ -4261,8 +4263,27 @@ class DeepseekV4Model(nn.Module):
             else None
         )
         self.engram_layout = EngramLayout.from_config(config)
+        self.ced_encoder = (
+            get_disagg().enable_ced_prefill
+            and get_disagg().disaggregation_mode == "prefill"
+        )
+        n_layers = config.num_hidden_layers
+        if get_disagg().enable_ced_prefill:
+            from sglang.srt.disaggregation.ced import HIDDEN, SOURCE_LAYER, STREAMS
+
+            if (
+                n_layers != 40
+                or max(config.kv_source_layer_ids) != SOURCE_LAYER
+                or config.hc_mult != STREAMS
+                or config.hidden_size != HIDDEN
+                or not config.hc_pre_from_prev_sublayer
+            ):
+                raise ValueError("CED requires the V4.1 Flash 20+20 mHC layout")
+            if self.ced_encoder:
+                # Keep layer 20 for its source compressor and index K only.
+                n_layers = SOURCE_LAYER + 1
         self.layers, self.start_layer, self.end_layer = make_pp_layers(
-            config.num_hidden_layers,
+            n_layers,
             lambda idx, prefix: DeepseekV4DecoderLayer(
                 config=config,
                 layer_id=idx,
@@ -4496,7 +4517,7 @@ class DeepseekV4Model(nn.Module):
         cp_extend = (
             is_cp_active(forward_batch) and forward_batch.forward_mode.is_extend()
         )
-        if self.engram_hasher is not None:
+        if self.engram_hasher is not None and not forward_batch.ced_tail:
             if cp_extend:
                 # N-gram hashing needs each token's predecessors, so hash the
                 # whole prompt before selecting this CP rank's interleaved rows.
@@ -4540,6 +4561,7 @@ class DeepseekV4Model(nn.Module):
         saved_dp = None
         if (
             self.late_layer_start is not None
+            and not self.ced_encoder
             and get_parallel().attn_dp_size > 1
             # The prefill graph's capture batch leaves is_extend_in_batch unset.
             and (forward_batch.is_extend_in_batch or tail_in_graph or _is_hip)
@@ -4569,12 +4591,24 @@ class DeepseekV4Model(nn.Module):
         # its producer update explicitly before these readers below.
         # mHC assumes full token rows per rank; LayerNorm SP needs its own path.
         assert not get_forward().sp_active
-        state = mhc.HcState(hidden_states)
+        first_layer = self.start_layer
+        if forward_batch.ced_tail:
+            from sglang.srt.disaggregation.ced import SOURCE_LAYER, unpack_tail
+
+            first_layer = SOURCE_LAYER
+            hidden_states, pre = unpack_tail(forward_batch, input_ids.shape[0])
+            state = mhc.HcState(hidden_states, pre)
+        else:
+            state = mhc.HcState(hidden_states)
         fused_step = _is_hip and _hip.fused_boundary_this_step(forward_batch)
         if _is_cuda:
             residual_batch.start(forward_batch)
             hidden_states = residual_batch.set_written(state, forward_batch)
-        for i in range(self.start_layer, self.end_layer):
+        for i in range(first_layer, self.end_layer):
+            if self.ced_encoder and i == self.late_layer_start and tail is None:
+                if not forward_batch.forward_mode.is_idle():
+                    raise RuntimeError("Missing CED encoder tail metadata")
+                return None, None, None
             if _is_cuda:
                 layer = self.layers[i]
                 if (
@@ -4616,6 +4650,12 @@ class DeepseekV4Model(nn.Module):
                             positions=positions,
                             forward_batch=forward_batch,
                         )
+                if self.ced_encoder:
+                    from sglang.srt.disaggregation.ced import collect_tail
+
+                    collect_tail(forward_batch, state, tail)
+                    attn_backend.tail_source_kv_layer_id = None
+                    return None, None, None
                 # Decode reaches back at most SWA_WINDOW positions.
                 if tail_in_graph:
                     # Eager break: re-run at replay so the backend swaps onto the
@@ -4982,7 +5022,10 @@ class DeepseekV4Model(nn.Module):
         input_embeds: Optional[torch.Tensor],
         pp_proxy_tensors: Optional[PPProxyTensors] = None,
     ) -> Union[torch.Tensor, PPProxyTensors]:
-        if self.pp_group.is_first_rank:
+        if forward_batch.ced_tail:
+            # The first operation on D restores the transmitted layer input.
+            hidden_states = None
+        elif self.pp_group.is_first_rank:
             if input_embeds is None:
                 hidden_states = self.embed_tokens(input_ids)
             else:
@@ -5081,6 +5124,10 @@ class DeepseekV4Model(nn.Module):
                     dspark_aux_hidden_states,
                     lora_scope=lora_scope,
                 )
+            if self.ced_encoder:
+                return None
+            if forward_batch.ced_tail:
+                attn_backend.tail_source_kv_layer_id = None
         elif run_tbo:
             # Two-batch-overlap prefill (EP / mori). Cross-layer mHC fusion is
             # disabled here (each layer self-contained), so no trailing hc_post.
@@ -5355,7 +5402,10 @@ class DeepseekV4ForCausalLM(
 
         # Expose start_layer/end_layer for model_runner PP support
         self.start_layer = self.model.start_layer
-        self.end_layer = self.model.end_layer
+        # Retain the full PD KV layout while loading only the encoder and source on P.
+        self.end_layer = (
+            config.num_hidden_layers if self.model.ced_encoder else self.model.end_layer
+        )
 
         # update_weights_from_disk/_tensor/_distributed re-enter load_weights
         # mid-serving (RL refit sends many partial batches); the prewarm and
@@ -5634,6 +5684,11 @@ class DeepseekV4ForCausalLM(
         if not self.pp_group.is_last_rank:
             return hidden_states
 
+        if self.model.ced_encoder:
+            from sglang.srt.layers.logits_processor import LogitsProcessorOutput
+
+            # The DP post-forward path slices even idle ranks' logits.
+            return LogitsProcessorOutput(next_token_logits=input_ids.new_empty((0, 0)))
         return self._postprocess_output(hidden_states, input_ids, forward_batch)
 
     def _get_dspark_prefill_tail(self, forward_batch):

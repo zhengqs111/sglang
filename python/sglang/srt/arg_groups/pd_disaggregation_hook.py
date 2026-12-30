@@ -45,6 +45,25 @@ def handle_pd_disaggregation(server_args: ServerArgs) -> None:
             "with MC_FORCE_TCP=1 (TCP transport, no RDMA)"
         )
 
+    if cfg.enable_ced_prefill and (
+        cfg.disaggregation_mode not in ("prefill", "decode")
+        or cfg.disaggregation_transfer_backend != "mooncake"
+        or cfg.disaggregation_decode_enable_radix_cache
+        or cfg.disaggregation_decode_allocation_policy != "early"
+        or cfg.pp_size != 1
+        or cfg.speculative_algorithm is not None
+        or not cfg.disable_overlap_schedule
+        or cfg.enable_mixed_chunk
+        or cfg.enable_lora
+        or cfg.enable_prefill_cp
+        or cfg.attn_cp_size != 1
+        or cfg.enable_return_hidden_states
+    ):
+        raise ValueError(
+            "CED requires Mooncake PD with early allocation, --disable-overlap-schedule, "
+            "PP1, CP1 and no speculative decoding, mixed chunks, LoRA, hidden states "
+            "or decode radix cache."
+        )
     if cfg.disaggregation_mode != "null" and cfg.allow_auto_truncate:
         raise ValueError(
             "--allow-auto-truncate is not supported with PD disaggregation: "

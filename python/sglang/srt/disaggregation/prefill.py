@@ -1886,7 +1886,8 @@ class SchedulerDisaggregationPrefillMixin:
                     advance_logprob_pt(i, req)
                     continue
 
-                req.output_ids.append(next_token_id)
+                if not get_disagg().enable_ced_prefill:
+                    req.output_ids.append(next_token_id)
                 # A prefill-only batch sampled no token for its grammar to accept.
                 if req.grammar is not None and not batch.is_prefill_only:
                     try:

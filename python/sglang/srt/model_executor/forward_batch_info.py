@@ -870,6 +870,8 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
     encoder_swa_replay: bool = False
     # Encoder replay folded into the extend: per-row window floor [num_tokens]
     # int64 (the request's replay start, 0 for other requests).
+    ced_tail: bool = False
+    ced_states: Optional[list] = None
     encoder_swa_row_floor: Optional[torch.Tensor] = None
     encoder_swa_compress_rows: Optional[torch.Tensor] = None  # non-replay rows, int64
 
@@ -1218,6 +1220,16 @@ class ForwardBatch(ForwardBatchDeepSeekMHAMixin):
             can_run_dp_prefill_cuda_graph=batch.can_run_dp_prefill_cuda_graph,
             dp_prefill_cuda_graph_max_prefix_len=batch.dp_prefill_cuda_graph_max_prefix_len,
             global_forward_mode=batch.global_forward_mode,
+            ced_tail=batch.ced_tail,
+            ced_states=(
+                [req.ced_state for req in batch.reqs]
+                if batch.ced_tail
+                or (
+                    get_disagg().enable_ced_prefill
+                    and get_disagg().disaggregation_mode == "prefill"
+                )
+                else None
+            ),
             is_prefill_only=batch.is_prefill_only,
             beam=beam,
             contains_last_prefill_chunk=contains_last_prefill_chunk,

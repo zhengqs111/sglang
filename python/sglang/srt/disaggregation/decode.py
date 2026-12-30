@@ -2758,6 +2758,22 @@ class DecodeTransferQueue(DecodeHiCacheTransferMixin):
             decode_req.kv_receiver = None
             return
 
+        if get_disagg().enable_ced_prefill and not decode_req.is_rebootstrap:
+            from sglang.srt.disaggregation.ced import WIRE_ID
+
+            if is_fake or output_id[:2].tolist() != [
+                WIRE_ID,
+                len(decode_req.req.origin_input_ids),
+            ]:
+                prepare_abort(
+                    decode_req.req,
+                    "Invalid CED peer or prompt length",
+                    status_code=HTTPStatus.INTERNAL_SERVER_ERROR,
+                )
+                decode_req.kv_receiver.clear()
+                decode_req.kv_receiver = None
+                return
+
         self._commit_hicache_local_restore_to_req(decode_req)
         if self._on_disagg_decode_commit is not None:
             self._on_disagg_decode_commit(
@@ -2772,6 +2788,11 @@ class DecodeTransferQueue(DecodeHiCacheTransferMixin):
         resumes_output = decode_req.is_rebootstrap
         if resumes_output:
             assert len(decode_req.req.output_ids) > 0, decode_req.req.rid
+        elif get_disagg().enable_ced_prefill:
+            req = decode_req.req
+            req.ced_state.read(
+                output_hidden_states, len(req.origin_input_ids), output_id[0].item()
+            )
         else:
             if is_fake:
                 committed_output_id = _generate_fake_prefill_handoff_output_id(
@@ -3594,6 +3615,10 @@ class SchedulerDisaggregationDecodeMixin:
         self, running_batch: ScheduleBatch
     ) -> Optional[ScheduleBatch]:
         batch = self._get_new_prebuilt_batch(running_batch)
+        if get_disagg().enable_ced_prefill:
+            from sglang.srt.disaggregation.ced import run_tail
+
+            run_tail(self, batch)
         if batch is None:
             return None
         nonblocking = self._nonblocking_admit_in_scope(batch)
@@ -3792,6 +3817,15 @@ class SchedulerDisaggregationDecodeMixin:
         can_run_list: List[Req] = []
 
         for req in self.waiting_queue:
+            if get_disagg().enable_ced_prefill and can_run_list:
+                from sglang.srt.disaggregation.ced import WINDOW
+
+                # Resumed requests already have their first output token.
+                if (
+                    bool(req.output_ids) != bool(can_run_list[0].output_ids)
+                    or (len(can_run_list) + 1) * WINDOW > self.max_prefill_tokens
+                ):
+                    break
             # A request restored from host memory waits until its copy has finished.
             if len(can_run_list) < num_not_used_batch and (
                 not host_restore
